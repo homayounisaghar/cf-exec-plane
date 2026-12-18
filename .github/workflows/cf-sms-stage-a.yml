@@ -1,0 +1,44 @@
+name: CF SMS Android unsigned kit
+on:
+  push:
+    branches: ['build/cf-sms-v1-20261218']
+    paths: ['android/standard-apps/cf-sms-bridge/**', '.github/workflows/cf-sms-stage-a.yml']
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile and test
+        working-directory: android/standard-apps/cf-sms-bridge
+        run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cf-sms-kit
+          path: android/standard-apps/cf-sms-bridge/out/*
+          if-no-files-found: error
+  publish:
+    needs: compile
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cf-sms-kit
+          path: kit
+      - name: Publish unsigned kit with provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd kit
+          zip -q ../cf-sms-kit.zip *
+          gh release create "cf-sms-kit-$GITHUB_SHA" ../cf-sms-kit.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "CF SMS unsigned build ${GITHUB_SHA:0:8}" --notes "Unsigned compilation output only. No signing material or device settings."
