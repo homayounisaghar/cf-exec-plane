@@ -9,6 +9,9 @@ jobs:
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 14
+    env:
+      ANDROID_AVD_HOME: /home/runner/cf-avds
+      ANDROID_USER_HOME: /home/runner/.android
     steps:
       - name: Fetch and verify the original unsigned Android build
         run: |
@@ -28,7 +31,13 @@ jobs:
           yes | sdkmanager --licenses >/dev/null
           set -o pipefail
           sdkmanager "emulator" "platform-tools" "build-tools;36.0.0" "system-images;android-35;google_apis;x86_64" >/dev/null
-          echo no | avdmanager create avd -n test -k "system-images;android-35;google_apis;x86_64" --device pixel_6
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+          echo no | avdmanager create avd -n test -k "system-images;android-35;google_apis;x86_64" --device pixel_6 --path "$ANDROID_AVD_HOME/test.avd"
+          if ! test -s "$ANDROID_AVD_HOME/test.ini"; then
+            printf "avd.ini.encoding=UTF-8\npath=%s/test.avd\ntarget=android-35\n" "$ANDROID_AVD_HOME" >"$ANDROID_AVD_HOME/test.ini"
+          fi
+          test -s "$ANDROID_AVD_HOME/test.avd/config.ini"
+          emulator -list-avds | grep -w test
       - name: Launch app and check Persian enrollment with no phone data
         run: |
           set -euo pipefail
@@ -36,9 +45,12 @@ jobs:
           export LOCAL_PASS="$(openssl rand -hex 18)"
           keytool -genkeypair -keystore smoke.p12 -alias smoke -storepass:env LOCAL_PASS -keyalg RSA -validity 1 -dname CN=smoke
           apksigner sign --ks smoke.p12 --ks-pass env:LOCAL_PASS --out smoke.apk unsigned.apk
-          emulator -avd test -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 >emulator.log 2>&1 &
+          emulator -avd test -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -cores 2 >emulator.log 2>&1 &
           trap 'adb emu kill || true; rm -f smoke.p12 smoke.apk' EXIT
-          timeout 300 bash -c 'adb wait-for-device; until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done' || { tail -50 emulator.log; exit 1; }
+          EMUPID=$!
+          sleep 6
+          kill -0 "$EMUPID" || { tail -50 emulator.log; exit 1; }
+          timeout 220 bash -c 'adb wait-for-device; until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done' || { tail -50 emulator.log; exit 1; }
           adb shell input keyevent 82
           adb install smoke.apk
           adb shell am start -W -n dev.capabilityfabric.sms/.Main
