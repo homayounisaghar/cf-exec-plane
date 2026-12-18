@@ -1,0 +1,61 @@
+name: CF SMS emulator smoke
+on:
+  push:
+    branches: ['build/cf-sms-v1-20261218']
+    paths: ['.github/workflows/cf-sms-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - name: Fetch and verify the original unsigned Android build
+        run: |
+          set -euo pipefail
+          curl --retry 2 -fsSL "https://github.com/homayounisaghar/cf-exec-plane/releases/download/cf-sms-kit-27f25d3d964c97883114b59708027f21593e1600/cf-sms-kit.zip" -o kit.zip
+          unzip -q kit.zip
+          sha256sum -c SHA256SUMS
+          grep -F '27293ee69c5c8a102f1f7a49a61edae2c5aeb38f' provenance.txt
+          grep -F '27f25d3d964c97883114b59708027f21593e1600' provenance.txt
+      - name: Set up Android virtual device
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chown "$(id -un)" /dev/kvm
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager "emulator" "platform-tools" "build-tools;36.0.0" "system-images;android-35;google_apis;x86_64" >/dev/null
+          echo no | avdmanager create avd -n test -k "system-images;android-35;google_apis;x86_64" --device pixel_6
+      - name: Launch app and check Persian enrollment with no phone data
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/build-tools/36.0.0:$ANDROID_HOME/emulator:$PATH"
+          export LOCAL_PASS="$(openssl rand -hex 18)"
+          keytool -genkeypair -keystore smoke.p12 -alias smoke -storepass:env LOCAL_PASS -keyalg RSA -validity 1 -dname CN=smoke
+          apksigner sign --ks smoke.p12 --ks-pass env:LOCAL_PASS --out smoke.apk unsigned.apk
+          emulator -avd test -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 >emulator.log 2>&1 &
+          trap 'adb emu kill || true; rm -f smoke.p12 smoke.apk' EXIT
+          timeout 300 bash -c 'adb wait-for-device; until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done' || { tail -50 emulator.log; exit 1; }
+          adb shell input keyevent 82
+          adb install smoke.apk
+          adb shell am start -W -n dev.capabilityfabric.sms/.Main
+          sleep 4
+          adb shell uiautomator dump /sdcard/ui.xml
+          adb pull /sdcard/ui.xml
+          adb logcat -d -b crash | tail -40
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET,re
+          tree=ET.parse("ui.xml")
+          nodes=list(tree.iter("node"))
+          assert any(n.get("package")=="dev.capabilityfabric.sms" for n in nodes),str([n.get('package') for n in nodes[:4]])
+          btn=next(n for n in nodes if n.get('text')=='بررسی سرور')
+          edit=next(n for n in nodes if n.get('class')=='android.widget.EditText')
+          height=max(int(re.findall(r'\d+',n.get("bounds"))[3]) for n in nodes)
+          for n in [edit,btn]:
+              x,y,x2,y2=map(int,re.findall(r'\d+',n.get("bounds")))
+              assert y>40 and y2<height-30 and x2>x and y2>y,(x,y,x2,y2,height)
+              print(n.get("class"),x,y,x2,y2,height)
+          PY
